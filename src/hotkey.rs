@@ -38,6 +38,7 @@ const NAMED: &[(&str, u32)] = &[
 
 /// Virtual-key codes that Windows' GPUI backend does not forward as `KeyDownEvent`
 /// (PrintScreen, ScrollLock, Pause), so the settings capture field polls them directly.
+#[cfg(windows)]
 pub const POLL_VKS: &[u32] = &[0x2C, 0x91, 0x13];
 
 impl Hotkey {

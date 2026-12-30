@@ -8,14 +8,21 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+#[cfg(windows)]
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, HWND_TOPMOST, HTCAPTION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW, SetWindowPos, WM_NCLBUTTONDOWN,
 };
 
+#[cfg(windows)]
 use crate::rect::Rect;
 use crate::settings::Settings;
+
+#[cfg(target_os = "linux")]
+pub use crate::snip::place::{begin_native_drag, place_pinned, resize_pinned};
 
 const MIN_SCALE: f32 = 0.25;
 const MAX_SCALE: f32 = 4.0;
@@ -30,6 +37,7 @@ pub fn scaled_size(base_w: u32, base_h: u32, scale: f32) -> (i32, i32) {
 }
 
 /// Positions a newly created pinned window at `rect` as an always-on-top borderless window.
+#[cfg(windows)]
 pub fn place_pinned(hwnd: isize, rect: Rect) {
     if hwnd == 0 {
         return;
@@ -48,6 +56,7 @@ pub fn place_pinned(hwnd: isize, rect: Rect) {
     }
 }
 
+#[cfg(windows)]
 fn begin_native_drag(hwnd: isize) {
     if hwnd == 0 {
         return;
@@ -59,6 +68,7 @@ fn begin_native_drag(hwnd: isize) {
     }
 }
 
+#[cfg(windows)]
 fn resize_pinned(hwnd: isize, width: i32, height: i32) {
     if hwnd == 0 {
         return;
@@ -112,6 +122,13 @@ impl PinView {
         }
         self.scale = next;
         let (w, h) = scaled_size(self.base_w, self.base_h, self.scale);
+        #[cfg(target_os = "linux")]
+        if crate::linux::native_wayland() {
+            let scale = window.scale_factor();
+            window.resize(size(px(w as f32 / scale), px(h as f32 / scale)));
+            cx.notify();
+            return;
+        }
         // resized from a task: inside this handler the app is held, and the window's new size would never reach the toolkit
         let hwnd = super::hwnd_of(window);
         cx.spawn(async move |_, _| resize_pinned(hwnd, w, h)).detach();
@@ -137,6 +154,11 @@ impl Render for PinView {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.focus.focus(window, cx);
+                    #[cfg(target_os = "linux")]
+                    if crate::linux::native_wayland() {
+                        window.start_window_move();
+                        return;
+                    }
                     begin_native_drag(super::hwnd_of(window));
                 }),
             )

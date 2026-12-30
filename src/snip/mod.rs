@@ -23,6 +23,7 @@
 //! screenshot of every monitor in memory (width x height x 4 bytes each, about 33 MB for a 4K monitor) from the key to the end of the
 //! overlay, and nothing after it.
 
+#[cfg_attr(target_os = "linux", path = "../linux/capture.rs")]
 pub mod capture;
 pub mod clip;
 pub mod copy;
@@ -30,10 +31,12 @@ pub mod encode;
 pub mod frame;
 pub mod geom;
 pub mod gif;
+#[cfg(windows)]
 pub mod hdr;
 pub mod keys;
 pub mod kept;
 pub mod model;
+#[cfg_attr(target_os = "linux", path = "../linux/place.rs")]
 pub mod place;
 pub mod save;
 pub mod tone;

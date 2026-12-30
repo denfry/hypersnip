@@ -1,8 +1,11 @@
 //! The monitors: their rectangles in physical pixels of the virtual screen (negative left of or above the primary one), their work
 //! areas and their scale. Read for one call at a time, in per-monitor DPI awareness, whatever the thread's own awareness is.
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{LPARAM, RECT};
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+#[cfg(windows)]
 use windows::core::BOOL;
 
 use crate::rect::Rect;
@@ -16,25 +19,31 @@ pub struct MonitorInfo {
     pub dpi: u32,
 }
 
+#[cfg(windows)]
 #[link(name = "shcore")]
 unsafe extern "system" {
     fn GetDpiForMonitor(monitor: HMONITOR, kind: i32, x: *mut u32, y: *mut u32) -> i32;
 }
 
+#[cfg(windows)]
 #[link(name = "user32")]
 unsafe extern "system" {
     fn SetThreadDpiAwarenessContext(context: isize) -> isize;
 }
 
 /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
+#[cfg(windows)]
 const PER_MONITOR_AWARE_V2: isize = -4;
 /// `MDT_EFFECTIVE_DPI`.
+#[cfg(windows)]
 const EFFECTIVE_DPI: i32 = 0;
 
+#[cfg(windows)]
 fn rect(r: RECT) -> Rect {
     Rect::new(r.left, r.top, r.right, r.bottom)
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn collect(h: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
     // SAFETY: `data` is the address of the Vec `list` passed
     let out = unsafe { &mut *(data.0 as *mut Vec<MonitorInfo>) };
@@ -49,6 +58,12 @@ unsafe extern "system" fn collect(h: HMONITOR, _: HDC, _: *mut RECT, data: LPARA
 }
 
 /// Primary first, then left to right.
+#[cfg(target_os = "linux")]
+pub fn list() -> Vec<MonitorInfo> {
+    crate::linux::displays()
+}
+
+#[cfg(windows)]
 pub fn list() -> Vec<MonitorInfo> {
     // SAFETY: plain calls; the previous context is put back
     let before = unsafe { SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2) };
@@ -80,6 +95,14 @@ mod tests {
 
     #[test]
     fn there_is_a_primary_monitor_first() {
+        #[cfg(target_os = "linux")]
+        if list().is_empty() {
+            let monitors = match crate::linux::x11::Display::open() {
+                Some(display) => display.monitors(),
+                None => crate::linux::x11::ordered_monitors(Vec::new(), 96, || Some(Rect::new(0, 0, 1280, 720))),
+            };
+            crate::linux::x11::remember(monitors);
+        }
         let ms = list();
         assert!(!ms.is_empty());
         assert!(ms[0].primary);

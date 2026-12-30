@@ -4,6 +4,7 @@
 //!
 //! `point=X,Y` (the pointer moves there, virtual-screen pixels), `tab`, `full`, `take=L,T,R,B` (the region is taken as it is: no
 //! annotating), `select=L,T,R,B` (the region is chosen and the annotation phase begins, as a drag does), `cancel`, `wait` (nothing), `gif` (the GIF switch: a `select` then records).
+//! On Linux, `window` takes the window under the last point or opens the desktop's chooser.
 //! Once annotating: `tool=arrow|line|rect|ellipse|text|pencil|marker|number|censor|spotlight|crop|picker|select`, `drag=X1,Y1,X2,Y2`
 //! (a press, a move and a release; a fifth number 1 holds Shift), `click=X,Y`, `type=TEXT` (typed into the text being edited),
 //! `colour=R,G,B`, `size=0|1|2`, `censor=pixelate|blur|solid`, and the keys by name: `undo`, `redo`, `delete`, `esc`, `enter`
@@ -23,6 +24,8 @@ use crate::rect::Rect;
 pub enum Step {
     Point(i32, i32),
     Tab,
+    #[cfg(target_os = "linux")]
+    Window,
     Full,
     Take(Rect),
     Select(Rect),
@@ -72,6 +75,8 @@ pub fn parse(text: &str) -> Vec<Step> {
                 ("point", [x, y]) => Some(Step::Point(*x, *y)),
                 ("take", [l, t, r, b]) => Some(Step::Take(Rect::new(*l, *t, *r, *b))),
                 ("select", [l, t, r, b]) => Some(Step::Select(Rect::new(*l, *t, *r, *b))),
+                #[cfg(target_os = "linux")]
+                ("window", _) => Some(Step::Window),
                 ("tab", _) => Some(Step::Tab),
                 ("full", _) => Some(Step::Full),
                 ("cancel", _) => Some(Step::Cancel),

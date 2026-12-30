@@ -235,6 +235,12 @@ impl Render for RecorderView {
 }
 
 /// Explorer opens the folder with the file selected.
+#[cfg(target_os = "linux")]
+fn show_in_folder(path: &std::path::Path) {
+    crate::linux::show_in_folder(path);
+}
+
+#[cfg(windows)]
 fn show_in_folder(path: &std::path::Path) {
     use std::os::windows::process::CommandExt;
     // (the quotes go around the path alone: `arg` puts them around the whole "/select,..." when the name has a space, which every
@@ -244,6 +250,15 @@ fn show_in_folder(path: &std::path::Path) {
 
 /// The region was chosen with the GIF switch on: the overlay goes and the recording begins.
 pub(super) fn start(region: Rect, cx: &mut App) {
+    start_from(region, gif::Source::Region(region), cx);
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn window(monitor: Rect, cx: &mut App) {
+    start_from(monitor, gif::Source::Window, cx);
+}
+
+fn start_from(region: Rect, source: gif::Source, cx: &mut App) {
     // (the work is counted before the session goes, or a `--snip` process would end in between)
     super::work_begin();
     let Some(session) = super::close_session(cx) else { return super::work_end(cx) };
@@ -259,45 +274,81 @@ pub(super) fn start(region: Rect, cx: &mut App) {
     let opts = super::hidden_popup(x, y, w, h, super::display_of(&m, &infos, cx), WindowBackgroundAppearance::Transparent);
     let progress = Arc::new(Progress::default());
     let p = progress.clone();
-    let handle = match cx.open_window_sync(opts, move |window, cx| cx.new(|_| RecorderView::new(p, seconds, window))) {
-        Ok(h) => h,
-        Err(e) => {
-            log::warn!("gif: the panel could not be made: {e:#}");
-            return super::work_end(cx);
-        }
-    };
+    // Wayland may put the panel right inside the recording. The desktop shows its own sharing controls until it ends.
+    #[cfg(target_os = "linux")]
+    if crate::linux::native_wayland() && (!crate::linux::layer_shell() || !rect.intersect(&region).is_empty()) {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let result = record(source, seconds, progress, settings).await;
+            cx.update(|cx| {
+                if result.is_ok() && cx.try_global::<Settings>().is_some_and(|s| s.after_snip == AfterSnip::Nothing) {
+                    if cx.try_global::<Settings>().is_some_and(|s| s.sound) { crate::win::sound::done(); }
+                    return super::work_end(cx);
+                }
+                let Some(handle) = open_panel(opts, p, seconds, cx) else { return super::work_end(cx) };
+                cx.set_global(RecorderHost { handle });
+                let _ = handle.update(cx, |v, _, cx| v.begin(cx));
+                after(result, handle, cx);
+            });
+        }).detach();
+        return;
+    }
+    let Some(handle) = open_panel(opts, p, seconds, cx) else { return super::work_end(cx) };
     let hwnd = handle.update(cx, |v, _, _| v.hwnd).unwrap_or(0);
     cx.set_global(RecorderHost { handle });
     log::info!("gif: recording {}x{} for {seconds} s", region.width(), region.height());
     cx.spawn(async move |cx| {
         crate::snip::place::prepare_small(hwnd);
         // (out of the clip before it is shown: it may stand inside the region)
+        #[cfg(windows)]
         if !bar::keep_out_of_capture(hwnd) {
             log::warn!("gif: the panel may show in the clip");
         }
-        crate::snip::place::place_small(hwnd, rect);
+        // An X11 recording includes every visible window. Keep the controls outside the frame (#6357).
+        if cfg!(windows) || rect.intersect(&region).is_empty() {
+            crate::snip::place::place_small(hwnd, rect);
+        }
         cx.update(|cx| {
             let _ = handle.update(cx, |v, _, cx| v.begin(cx));
         });
         // the overlay's windows need a moment to be gone from the screen the recording copies
         cx.background_executor().timer(Duration::from_millis(250)).await;
-        let (tx, rx) = futures::channel::oneshot::channel();
-        let spawned = std::thread::Builder::new().name("hypersnip-gif".into()).spawn(move || {
-            let _ = tx.send(record_and_keep(region, seconds, progress, &settings));
-        });
-        let result = match spawned {
-            Ok(_) => rx.await.unwrap_or_else(|_| Err("the recording thread ended".to_string())),
-            Err(e) => Err(format!("the recording thread could not be started: {e}")),
-        };
+        let result = record(source, seconds, progress, settings).await;
+        #[cfg(target_os = "linux")]
+        if !rect.intersect(&region).is_empty() {
+            crate::snip::place::place_small(hwnd, rect);
+        }
         cx.update(|cx| after(result, handle, cx));
     })
     .detach();
+}
+
+fn open_panel(opts: WindowOptions, p: Arc<Progress>, seconds: u8, cx: &mut App) -> Option<WindowHandle<RecorderView>> {
+    match cx.open_window_sync(opts, move |window, cx| cx.new(|_| RecorderView::new(p, seconds, window))) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            log::warn!("gif: the panel could not be made: {e:#}");
+            None
+        }
+    }
+}
+
+async fn record(source: gif::Source, seconds: u8, progress: Arc<Progress>, settings: Settings) -> Result<Kept, String> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let spawned = std::thread::Builder::new().name("hypersnip-gif".into()).spawn(move || {
+        let _ = tx.send(record_and_keep(source, seconds, progress, &settings));
+    });
+    match spawned {
+        Ok(_) => rx.await.unwrap_or_else(|_| Err("the recording thread ended".to_string())),
+        Err(e) => Err(format!("the recording thread could not be started: {e}")),
+    }
 }
 
 /// Where a recording ended up.
 struct Kept {
     saved: PathBuf,
     /// The clipboard's own file. It holds only a path, and the saved file may be moved before it is pasted.
+    #[cfg(windows)]
     own: PathBuf,
     copied: bool,
 }
@@ -320,14 +371,17 @@ fn keep_for_clipboard(tmp: &std::path::Path, saved: &std::path::Path) -> std::io
 
 /// Records into a temporary file, then saves it to the save folder under the snip's name scheme and puts the temporary one on the
 /// clipboard.
-fn record_and_keep(region: Rect, seconds: u8, progress: Arc<Progress>, settings: &Settings) -> Result<Kept, String> {
+fn record_and_keep(source: gif::Source, seconds: u8, progress: Arc<Progress>, settings: &Settings) -> Result<Kept, String> {
+    #[cfg(windows)]
     let dir = std::env::temp_dir().join("HyperSnip").join("gif");
+    #[cfg(target_os = "linux")]
+    let dir = crate::linux::cache().join("gif");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let tmp = dir.join(format!("rec-{}-{stamp}.gif", std::process::id()));
     let result = (|| {
         let file = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        let rec = gif::record(region, u32::from(seconds), progress, file)?;
+        let rec = gif::record(source, u32::from(seconds), progress, file)?;
         log::info!("gif: {} frames in {:.1} s ({} skipped)", rec.frames, rec.seconds, rec.skipped);
         let bytes = std::fs::read(&tmp).map_err(|e| e.to_string())?;
         let folder = settings.save_folder().ok_or("no folder to save the GIF in")?;
@@ -339,7 +393,7 @@ fn record_and_keep(region: Rect, seconds: u8, progress: Arc<Progress>, settings:
         // (a scripted test run must not touch the user's own clipboard)
         #[cfg(debug_assertions)]
         if crate::testhook::no_clipboard() {
-            return Ok(Kept { saved: path, own, copied: true });
+            return Ok(Kept { saved: path, #[cfg(windows)] own, copied: true });
         }
         let copied = match crate::snip::clip::SystemClipboard::new().and_then(|mut c| crate::snip::clip::copy_file(&mut c, &own)) {
             Ok(()) => true,
@@ -348,7 +402,7 @@ fn record_and_keep(region: Rect, seconds: u8, progress: Arc<Progress>, settings:
                 false
             }
         };
-        Ok(Kept { saved: path, own, copied })
+        Ok(Kept { saved: path, #[cfg(windows)] own, copied })
     })();
     let _ = std::fs::remove_file(&tmp);
     result
@@ -363,6 +417,7 @@ fn after(result: Result<Kept, String>, handle: WindowHandle<RecorderView>, cx: &
         crate::win::sound::done();
     }
     // (with the panel as the setting, a GIF that went well is offered to rustyfiles' HyperIsland first: a click there shows the file)
+    #[cfg(windows)]
     if after == AfterSnip::Notice
         && let Ok(Kept { saved: path, own, copied }) = &result
     {

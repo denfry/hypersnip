@@ -233,7 +233,7 @@ mod tests {
     #[test]
     fn the_second_line_is_the_size_then_the_file_name_and_says_when_a_save_failed_or_is_going_on() {
         assert_eq!(subtitle(&outcome(None), false), "1280 \u{d7} 720");
-        let saved = outcome(Some(Ok(PathBuf::from("C:\\x\\Screen snip 2026-11-13 030405.png"))));
+        let saved = outcome(Some(Ok(PathBuf::from("C:\\x").join("Screen snip 2026-11-13 030405.png"))));
         assert_eq!(subtitle(&saved, false), "Screen snip 2026-11-13 030405.png");
         assert_eq!(subtitle(&outcome(Some(Err("disk".into()))), false), "Could not save the file");
         assert_eq!(subtitle(&outcome(None), true), "Saving…");

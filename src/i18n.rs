@@ -75,7 +75,14 @@ fn parse(json: &'static str) -> Option<HashMap<u32, &'static str>> {
     )
 }
 
-/// The language Windows shows its own interface in, as rustyfiles reads it.
+/// The desktop language is also the first choice for text recognition on Linux (issue 6357).
+#[cfg(target_os = "linux")]
+pub(crate) fn system_tag() -> Option<String> {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().filter_map(|k| std::env::var(k).ok())
+        .find(|v| !v.is_empty()).map(|v| v.split(['.', '@']).next().unwrap_or("").replace('_', "-"))
+}
+
+#[cfg(windows)]
 fn system_tag() -> Option<String> {
     use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
     let mut buf = [0u16; 85];

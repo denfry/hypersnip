@@ -56,6 +56,9 @@ impl Model {
         self.mode
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn has_windows(&self) -> bool { !self.windows.is_empty() }
+
     pub fn monitors(&self) -> &[Monitor] {
         &self.monitors
     }

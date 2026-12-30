@@ -6,7 +6,9 @@
 //! * `hypersnip:file/<path>`: a GIF recording, the path percent-encoded; the file goes on the clipboard as a file (`CF_HDROP`), the
 //!   way the recording itself does. Only an absolute path to an existing `.gif` is taken: the address comes from outside the process.
 
-use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
+use std::path::Path;
+use std::path::PathBuf;
 
 const FILE_PREFIX: &str = "hypersnip:file/";
 
@@ -18,6 +20,7 @@ pub enum Target {
 }
 
 /// The address of a GIF file for the Copy button.
+#[cfg(any(windows, test))]
 pub fn file_uri(path: &Path) -> String {
     let mut out = String::from(FILE_PREFIX);
     for b in path.to_string_lossy().bytes() {
@@ -42,6 +45,7 @@ pub fn parse(address: &str) -> Option<Target> {
     while i < bytes.len() {
         if bytes[i] == b'%' {
             let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            if !hex.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
             raw.push(u8::from_str_radix(hex, 16).ok()?);
             i += 3;
         } else {
@@ -49,6 +53,7 @@ pub fn parse(address: &str) -> Option<Target> {
             i += 1;
         }
     }
+    if raw.contains(&0) { return None; }
     let path = PathBuf::from(String::from_utf8(raw).ok()?);
     let gif = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"));
     (path.is_absolute() && gif).then_some(Target::Gif(path))
@@ -89,6 +94,9 @@ mod tests {
 
     #[test]
     fn a_gif_s_address_goes_there_and_back() {
+        #[cfg(target_os = "linux")]
+        let p = Path::new("/home/a b/Pictures/Screenshots/Screen recording 2026-12-23 034349.gif");
+        #[cfg(windows)]
         let p = Path::new(r"C:\Users\a b\Pictures\Screenshots\Screen recording 2026-12-23 034349.gif");
         let a = file_uri(p);
         assert!(a.starts_with(FILE_PREFIX) && !a.contains(' ') && !a.contains('\\'), "{a}");
@@ -103,11 +111,16 @@ mod tests {
             "hypersnip:file/C%3A%5Ca.exe",
             "hypersnip:file/C%3A%5Ca.gif%",
             "hypersnip:file/%ZZ",
+            "hypersnip:file/%2Ftmp%2F%00.gif",
+            "hypersnip:file/%2Ftmp%2F%+a.gif",
             "hypersnip:other/1",
             "C:\\a.gif",
         ] {
             assert_eq!(parse(bad), None, "{bad}");
         }
+        #[cfg(target_os = "linux")]
+        assert_eq!(parse("hypersnip:file/%2Ftmp%2Fa.GIF"), Some(Target::Gif(PathBuf::from("/tmp/a.GIF"))));
+        #[cfg(windows)]
         assert_eq!(parse("hypersnip:file/C%3A%5Ca.GIF"), Some(Target::Gif(PathBuf::from(r"C:\a.GIF"))));
     }
 }

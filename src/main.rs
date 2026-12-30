@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(not(windows))]
-compile_error!("HyperSnip is a Windows screen snip tool");
+#[cfg(target_os = "linux")]
+mod linux;
 
 mod annot;
 mod args;
@@ -36,7 +36,22 @@ impl Global for HotkeyHostGlobal {}
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    let mut args = args::parse(std::env::args().skip(1));
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::args_os().nth(1).is_some_and(|s| s == "--uninstall") {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = win::autostart::set(false, &exe);
+                win::autostart::application(false, &exe);
+            }
+            return;
+        }
+        linux::desktop();
+    }
+    let args = args::parse(std::env::args().skip(1));
+    #[cfg(target_os = "linux")]
+    if !args.snip && args.open.is_none() && args.copy.is_none() && let Ok(exe) = std::env::current_exe() {
+        win::autostart::application(true, &exe);
+    }
     // (HyperIsland's Copy button: the clipboard is written and the process ends, nothing else starts)
     if let Some(address) = args.copy.as_deref() {
         if let Err(e) = snip::copy::run(address) {
@@ -45,6 +60,9 @@ fn main() {
         return;
     }
     // (a click on a notification: Windows hands over the notification's address first, then it goes the way of `--open`)
+    #[cfg(windows)]
+    let mut args = args;
+    #[cfg(windows)]
     if args.toast_activated {
         let launch = win::activator::receive(Duration::from_secs(10));
         args.open = launch.as_deref().and_then(snip::kept::parse_uri);
@@ -69,6 +87,7 @@ fn main() {
     let (signals, replaced) = match win::single::claim(signal) {
         Claim::Shown => return,
         Claim::First(rx) => (Some(rx), false),
+        #[cfg(windows)]
         Claim::Replaced(rx) => (Some(rx), true),
         Claim::Alone => (None, false),
     };
@@ -82,6 +101,8 @@ fn main() {
     // Windows GPUI would end the program with the last window, so it is only ended on purpose (`shot::ended`, `settings_closed`).
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).with_quit_mode(QuitMode::Explicit).run(move |cx| {
         gpui_kit::init(cx);
+        #[cfg(target_os = "linux")]
+        snip::keys::install(cx);
         cx.set_global(settings::load());
         look::install(cx, theme, resident);
         if let Some(mut signals) = signals {

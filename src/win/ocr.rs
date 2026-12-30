@@ -3,10 +3,23 @@
 
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
+pub use crate::linux::ocr::{available_languages, recognize_bgra_full};
+
+#[cfg(target_os = "linux")]
+fn save_file_dialog(name: &str, _: &str, _: &str, ext: &str) -> Result<Option<PathBuf>, String> {
+    crate::win::dialog::choose(None, name, ext)
+}
+
+#[cfg(windows)]
 use windows::Globalization::Language;
+#[cfg(windows)]
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+#[cfg(windows)]
 use windows::Media::Ocr::OcrEngine;
+#[cfg(windows)]
 use windows::Storage::Streams::DataWriter;
+#[cfg(windows)]
 use windows::core::HSTRING;
 
 /// An OCR language pack installed on this Windows machine.
@@ -52,6 +65,7 @@ pub fn missing_language_error(installed_count: usize, requested: Option<&str>) -
 }
 
 /// Lists OCR language packs installed in Windows.
+#[cfg(windows)]
 pub fn available_languages() -> Vec<OcrLanguage> {
     let Ok(langs) = OcrEngine::AvailableRecognizerLanguages() else {
         return Vec::new();
@@ -74,6 +88,7 @@ pub fn available_languages() -> Vec<OcrLanguage> {
 
 /// Recognises text and word bounding boxes inside a top-down opaque BGRA frame (`width * height * 4` bytes).
 /// Pass `lang_tag = None` (or empty) to use the user's Windows profile languages.
+#[cfg(windows)]
 pub fn recognize_bgra_full(bgra: &[u8], width: u32, height: u32, lang_tag: Option<&str>) -> Result<OcrOutput, String> {
     let expected = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)).ok_or("image dimensions overflow")?;
     if width == 0 || height == 0 || bgra.len() < expected {
@@ -148,11 +163,16 @@ pub fn recognize_bgra(bgra: &[u8], width: u32, height: u32, lang_tag: Option<&st
 
 /// Opens the native Save dialog for exporting a file with the given filter and default extension.
 /// Returns `Ok(None)` when the user cancels.
+#[cfg(windows)]
 fn save_file_dialog(suggested_name: &str, filter_label: &str, filter_spec: &str, default_ext: &str) -> Result<Option<PathBuf>, String> {
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
-    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-    use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FileSaveDialog, IFileSaveDialog, SIGDN_FILESYSPATH};
-    use windows::core::{PCWSTR, w};
+    #[cfg(windows)]
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+    #[cfg(windows)]
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    #[cfg(windows)]
+use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FileSaveDialog, IFileSaveDialog, SIGDN_FILESYSPATH};
+    #[cfg(windows)]
+use windows::core::{PCWSTR, w};
 
     unsafe {
         let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -222,7 +242,10 @@ mod tests {
     #[test]
     fn missing_language_reports_no_packs_cleanly() {
         let msg = missing_language_error(0, None).unwrap();
+        #[cfg(windows)]
         assert!(msg.contains("No Windows OCR"), "{msg}");
+        #[cfg(target_os = "linux")]
+        assert!(msg.contains("Tesseract"), "{msg}");
         let msg = missing_language_error(2, Some("xx-YY")).unwrap();
         assert!(msg.contains("xx-YY"), "{msg}");
     }

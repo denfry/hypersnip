@@ -83,6 +83,12 @@ pub fn screenshots_dir() -> Option<PathBuf> {
 }
 
 /// The local time now.
+#[cfg(target_os = "linux")]
+pub fn local_time() -> LocalTime {
+    crate::linux::local_time()
+}
+
+#[cfg(windows)]
 pub fn local_time() -> LocalTime {
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     LocalTime { year: t.wYear, month: t.wMonth, day: t.wDay, hour: t.wHour, minute: t.wMinute, second: t.wSecond }

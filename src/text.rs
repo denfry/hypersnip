@@ -85,6 +85,7 @@ pub fn sound() -> &'static str {
     t!("Play a sound when a snip is done")
 }
 pub fn sound_hint() -> &'static str {
+    if cfg!(target_os = "linux") { return t!("Play a short sound after copying a snip or saving a GIF"); }
     t!("A short chime once a snip is copied or a GIF is saved; silent under Windows' No Sounds scheme")
 }
 pub fn instant() -> &'static str {
@@ -109,11 +110,13 @@ pub fn after_snip_hint() -> &'static str {
     t!("A snip that goes wrong always says so")
 }
 pub fn after_snip_windows_hint() -> &'static str {
+    if cfg!(target_os = "linux") { return t!("Desktop notifications have no Save button. You will still see a notice if a snip fails."); }
     t!("A Windows notification has no Save button. A snip that goes wrong always says so")
 }
 pub fn after_snip_label(a: crate::settings::AfterSnip) -> &'static str {
     match a {
         crate::settings::AfterSnip::Notice => t!("Show the notice"),
+        crate::settings::AfterSnip::Windows if cfg!(target_os = "linux") => t!("Desktop notification"),
         crate::settings::AfterSnip::Windows => t!("Windows notification"),
         crate::settings::AfterSnip::Nothing => t!("Nothing"),
     }
@@ -143,6 +146,7 @@ pub fn hotkey_prompt() -> &'static str {
     t!("Press the keys…")
 }
 pub fn hotkey_hint() -> &'static str {
+    if cfg!(target_os = "linux") { return t!("Use a keyboard shortcut to take a snip. HyperSnip stays open in the background while the shortcut is set."); }
     t!("A global shortcut for a snip. hypersnip then keeps running without a window to hold it, and can start with Windows. With none it ends when this window closes. While rustyfiles runs in place of Explorer, Win+Shift+S starts a snip too")
 }
 pub fn hotkey_taken() -> &'static str {
@@ -154,6 +158,7 @@ pub fn print_screen() -> &'static str {
     t!("Print Screen")
 }
 pub fn hotkey_print_screen_hint() -> &'static str {
+    if cfg!(target_os = "linux") { return t!("If Print Screen is already in use, choose a different key or release it in your desktop keyboard settings."); }
     t!("Windows also uses Print Screen for its own screen capture. Turn off “Use the Print screen key to open screen capture” in Windows Settings > Accessibility > Keyboard so the key comes to hypersnip")
 }
 pub fn windows_setting() -> &'static str {
@@ -163,6 +168,7 @@ pub fn clear() -> &'static str {
     t!("Clear")
 }
 pub fn autostart() -> &'static str {
+    if cfg!(target_os = "linux") { return t!("Start at sign-in"); }
     t!("Start with Windows")
 }
 pub fn autostart_hint() -> &'static str {
@@ -179,9 +185,11 @@ pub fn seconds(n: u32) -> String {
 }
 
 // HyperIsland's buttons on hypersnip's notice
+#[cfg(windows)]
 pub fn island_copy() -> &'static str {
     t!("Copy")
 }
+#[cfg(windows)]
 pub fn island_show() -> &'static str {
     t!("Show in folder")
 }
@@ -341,5 +349,16 @@ pub fn ocr_saved() -> &'static str {
     t!("Saved")
 }
 pub fn ocr_no_languages() -> &'static str {
+    if cfg!(target_os = "linux") { return t!("No OCR languages found. Install Tesseract and a language pack to recognize text."); }
     t!("No Windows OCR language packs are installed")
+}
+
+#[cfg(target_os = "linux")]
+pub fn screen_access() -> &'static str {
+    t!("GNOME asks for permission the first time you take a snip. This window closes before you select a region.")
+}
+
+#[cfg(target_os = "linux")]
+pub fn take_snip() -> &'static str {
+    t!("Take a snip")
 }

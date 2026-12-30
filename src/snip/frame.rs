@@ -100,7 +100,7 @@ pub fn crop_parts(parts: &[Part<'_>], region: Rect) -> Option<Frame> {
 
 impl Shot {
     /// [`crop_parts`] over the frames of this capture.
-    #[cfg(test)]
+    #[cfg(any(test, target_os = "linux"))]
     pub fn crop(&self, region: Rect) -> Option<Frame> {
         let parts: Vec<Part<'_>> = self.parts.iter().map(|(rect, f)| Part { rect: *rect, width: f.width, height: f.height, bgra: &f.bgra, light: None }).collect();
         crop_parts(&parts, region)

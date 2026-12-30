@@ -24,13 +24,18 @@ pub fn done() {
     if std::env::var_os("HYPERSNIP_TEST").is_some() {
         return;
     }
+    #[cfg(windows)]
     if no_sounds_scheme() {
         return;
     }
+    #[cfg(windows)]
     use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
     // (the length of the sound, and a little for the audio device to play out what it holds)
     let length = wav_length(WAV).unwrap_or(Duration::from_millis(1150)) + Duration::from_millis(150);
     *PLAYING_UNTIL.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now() + length);
+    #[cfg(target_os = "linux")]
+    crate::linux::sound::play(WAV);
+    #[cfg(windows)]
     // SAFETY: SND_MEMORY reads the bytes of the static for as long as the sound plays; the static is never freed.
     unsafe {
         let _ = PlaySoundW(windows::core::PCWSTR(WAV.as_ptr().cast()), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
@@ -38,6 +43,7 @@ pub fn done() {
 }
 
 /// Whether Control Panel › Sound › Sounds is set to the "No Sounds" scheme (`HKCU\AppEvents\Schemes`, default value `.None`).
+#[cfg(windows)]
 fn no_sounds_scheme() -> bool {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
     use windows::core::w;
@@ -66,6 +72,7 @@ fn wav_length(wav: &[u8]) -> Option<Duration> {
 }
 
 /// The scheme name that means silence. Pure.
+#[cfg(any(windows, test))]
 fn is_none_scheme(name: &str) -> bool {
     name.trim().eq_ignore_ascii_case(".None")
 }

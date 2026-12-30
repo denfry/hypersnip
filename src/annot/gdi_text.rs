@@ -6,20 +6,32 @@
 //!
 //! Nothing here keeps a handle: every call makes its device context, font and bitmap and deletes them again.
 
+#[cfg(windows)]
 use std::ffi::c_void;
 
+#[cfg(windows)]
 use windows::Win32::Foundation::SIZE;
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DIB_RGB_COLORS, DeleteDC, DeleteObject,
     GetTextExtentPoint32W, GetTextMetricsW, HGDIOBJ, OUT_TT_PRECIS, SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT, TextOutW,
 };
+#[cfg(windows)]
 use windows::core::w;
 
 use super::model::LINE_HEIGHT;
 
+#[cfg(target_os = "linux")]
+#[path = "../linux/pango.rs"]
+mod pango;
+#[cfg(target_os = "linux")]
+pub use pango::{FAMILY, measure, render};
+
 /// The family both the overlay and the file write annotations in.
+#[cfg(windows)]
 pub const FAMILY: &str = "Segoe UI";
 /// The weight of the text (semi-bold reads on any picture).
+#[cfg(windows)]
 const WEIGHT: i32 = 600;
 
 /// Coverage of a text: `a[y * w + x]` is how much of the pixel the glyphs cover, 0 to 255.
@@ -30,10 +42,12 @@ pub struct Mask {
     pub a: Vec<u8>,
 }
 
+#[cfg(windows)]
 struct Dc {
     dc: windows::Win32::Graphics::Gdi::HDC,
 }
 
+#[cfg(windows)]
 impl Dc {
     fn new() -> Option<Dc> {
         let dc = unsafe { CreateCompatibleDC(None) };
@@ -41,6 +55,7 @@ impl Dc {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Dc {
     fn drop(&mut self) {
         unsafe {
@@ -49,17 +64,20 @@ impl Drop for Dc {
     }
 }
 
+#[cfg(windows)]
 fn font_for(em: f32) -> windows::Win32::Graphics::Gdi::HFONT {
     let h = -(em.round().max(1.0) as i32);
     // (pitch and family 0: any; the face name decides)
     unsafe { CreateFontW(h, 0, 0, 0, WEIGHT, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, w!("Segoe UI")) }
 }
 
+#[cfg(windows)]
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
 /// The width of the widest line of `text` at `em` pixels, or `None` when GDI could not be set up.
+#[cfg(windows)]
 pub fn measure(text: &str, em: f32) -> Option<f32> {
     let dc = Dc::new()?;
     let font = font_for(em);
@@ -87,6 +105,7 @@ pub fn measure(text: &str, em: f32) -> Option<f32> {
 
 /// The coverage mask of `text` at `em` pixels: lines split at `\n`, each `em * LINE_HEIGHT` tall, the glyphs centred in their line the
 /// way the overlay's text is. `None` for an empty text or when GDI failed (the caller then leaves the text out).
+#[cfg(windows)]
 pub fn render(text: &str, em: f32) -> Option<Mask> {
     if text.trim().is_empty() {
         return None;

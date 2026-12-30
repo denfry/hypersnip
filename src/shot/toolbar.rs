@@ -103,6 +103,11 @@ impl ToolbarView {
     }
 
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if mode == Mode::Window && crate::linux::wayland() && !self.state.read(cx).model.has_windows() {
+            cx.defer(super::choose_window);
+            return;
+        }
         self.state.update(cx, |s, cx| {
             s.model.set_mode(mode);
             cx.notify();

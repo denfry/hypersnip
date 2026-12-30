@@ -26,18 +26,48 @@ pub struct OverlayView {
     /// Where the pointer is over this overlay (window px), for the drawn cross; `None` while it is over another monitor.
     pointer: Option<Point<Pixels>>,
     _sub: Subscription,
+    #[cfg(target_os = "linux")]
+    bar: Option<(bool, AnyView)>,
 }
 
 impl OverlayView {
     pub fn new(ix: usize, state: Entity<State>, image: Arc<RenderImage>, cx: &mut Context<Self>) -> Self {
         // every overlay redraws when the model changes (a drag that began on another monitor shows here too)
         let sub = cx.observe(&state, |_, _, cx| cx.notify());
-        OverlayView { ix, state, image, last: None, pointer: None, _sub: sub }
+        OverlayView {
+            ix, state, image, last: None, pointer: None, _sub: sub,
+            #[cfg(target_os = "linux")]
+            bar: None,
+        }
     }
 
     /// The window is going: its picture leaves the toolkit's atlas now (a screen is tens of megabytes).
     pub fn release_picture(&mut self, window: &mut Window) {
         let _ = window.drop_image(self.image.clone());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn tools(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let st = self.state.read(cx);
+        let monitors = st.model.monitors();
+        let m = &monitors[self.ix];
+        let (drawing, on, bounds) = match &st.annot {
+            Some(a) => (true, plan::notice_monitor(&a.doc.sel, monitors), plan::annot_bar_rect(&a.doc.sel, m)),
+            None => (false, plan::toolbar_monitor(None, monitors), plan::toolbar_rect(m, plan::toolbar_width(super::toolbar::labels_width(cx)))),
+        };
+        if self.ix != on { return None; }
+        let (x, y, w, h) = geom::to_local(m, bounds);
+        if self.bar.as_ref().is_none_or(|(annot, _)| *annot != drawing) {
+            let state = self.state.clone();
+            let view = if drawing {
+                cx.new(|cx| super::AnnotBarView::new(state, window, cx)).into()
+            } else {
+                cx.new(|cx| super::ToolbarView::new(state, window, cx)).into()
+            };
+            self.bar = Some((drawing, view));
+        }
+        Some(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
+            .occlude().child(self.bar.as_ref()?.1.clone()))
     }
 
     fn to_screen(&self, pos: Point<Pixels>, cx: &App) -> Pt {
@@ -135,6 +165,8 @@ impl Render for OverlayView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = window.viewport_size();
         let (w, h) = (f32::from(size.width), f32::from(size.height));
+        #[cfg(target_os = "linux")]
+        let tools = super::inline_tools().then(|| self.tools(window, cx)).flatten();
         let accent_colour = accent(cx);
         let (m, target, limit, mode, dragging, annotating, layer, handles) = {
             let st = self.state.read(cx);
@@ -200,7 +232,7 @@ impl Render for OverlayView {
         if let Some(at) = self.pointer {
             root = root.children(cross_at(at));
         }
-        root.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.moved(ev.position, ev.modifiers.shift, cx)))
+        let root = root.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.moved(ev.position, ev.modifiers.shift, cx)))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered && this.pointer.take().is_some() {
                     cx.notify();
@@ -215,7 +247,13 @@ impl Render for OverlayView {
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, _, cx| this.cancelled(cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.released(ev.position, ev.modifiers.shift, cx)))
             // (a drag is delivered to the window it began in, also when the button comes up beyond its edge)
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.released(ev.position, ev.modifiers.shift, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.released(ev.position, ev.modifiers.shift, cx)));
+        // GNOME chooses the position of a separate window. Keep the buttons beside the selection, with their own hitbox.
+        #[cfg(target_os = "linux")]
+        if let Some(panel) = tools {
+            return div().relative().size_full().child(root).child(panel).into_any_element();
+        }
+        root.into_any_element()
     }
 }
 

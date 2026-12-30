@@ -9,9 +9,15 @@
 //! overlay's windows: those close the moment the snip is taken, while the write runs on a worker thread). The data is handed over
 //! rendered (no delayed rendering), so it stays on the clipboard after the window is destroyed.
 
+#[cfg(windows)]
 use std::time::Duration;
 
 use super::encode::Formats;
+#[cfg(target_os = "linux")]
+#[path = "../linux/clip.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{SystemClipboard, write_text};
 
 /// A format this module writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +39,10 @@ pub trait ClipApi {
     fn empty(&mut self) -> Result<(), String>;
     fn set(&mut self, format: Format, bytes: &[u8]) -> Result<(), String>;
     fn close(&mut self);
+    fn png_only(&self) -> bool { false }
+    fn file(&mut self, path: &std::path::Path) -> Result<(), String> {
+        self.set(Format::FileDrop, &file_drop(path))
+    }
 }
 
 /// How a write went.
@@ -54,6 +64,10 @@ pub fn write(api: &mut dyn ClipApi, f: &Formats) -> Result<Written, String> {
     api.open().map_err(|e| format!("the clipboard could not be opened: {e}"))?;
     let result = (|| {
         api.empty().map_err(|e| format!("the clipboard could not be emptied: {e}"))?;
+        if api.png_only() {
+            api.set(Format::Png, &f.png)?;
+            return Ok(Written::All);
+        }
         let mut failed = Vec::new();
         for (format, bytes) in [(Format::Png, &f.png), (Format::DibV5, &f.dibv5), (Format::Dib, &f.dib)] {
             if let Err(e) = api.set(format, bytes) {
@@ -74,13 +88,20 @@ pub fn write(api: &mut dyn ClipApi, f: &Formats) -> Result<Written, String> {
 /// The `CF_HDROP` bytes of one file: a `DROPFILES` header (the names start after its 20 bytes, wide characters) and the path, ended
 /// by two zeros.
 pub fn file_drop(path: &std::path::Path) -> Vec<u8> {
+    #[cfg(windows)]
     use std::os::windows::ffi::OsStrExt;
+    #[cfg(windows)]
+    let units = path.as_os_str().encode_wide();
+    #[cfg(target_os = "linux")]
+    let name = path.to_string_lossy();
+    #[cfg(target_os = "linux")]
+    let units = name.encode_utf16();
     let mut out = Vec::with_capacity(20 + path.as_os_str().len() * 2 + 4);
     out.extend_from_slice(&20u32.to_le_bytes()); // pFiles
     out.extend_from_slice(&[0; 8]); // pt
     out.extend_from_slice(&0u32.to_le_bytes()); // fNC
     out.extend_from_slice(&1u32.to_le_bytes()); // fWide
-    for u in path.as_os_str().encode_wide().chain([0, 0]) {
+    for u in units.chain([0, 0]) {
         out.extend_from_slice(&u.to_le_bytes());
     }
     out
@@ -89,23 +110,27 @@ pub fn file_drop(path: &std::path::Path) -> Vec<u8> {
 /// Puts one file on the clipboard the way Explorer's Copy does.
 pub fn copy_file(api: &mut dyn ClipApi, path: &std::path::Path) -> Result<(), String> {
     api.open().map_err(|e| format!("the clipboard could not be opened: {e}"))?;
-    let result = api.empty().and_then(|_| api.set(Format::FileDrop, &file_drop(path)));
+    let result = api.empty().and_then(|_| api.file(path));
     api.close();
     result
 }
 
 /// How long the real clipboard is waited for when another program holds it: another program may have it open for a moment (a
 /// clipboard manager reading what just changed), and a snip that fails for that is the kind of failure a second try never needs.
+#[cfg(windows)]
 const OPEN_TRIES: u32 = 20;
+#[cfg(windows)]
 const OPEN_PAUSE: Duration = Duration::from_millis(25);
 
 /// The real clipboard. Make it on the thread that writes and drop it there.
+#[cfg(windows)]
 pub struct SystemClipboard {
     owner: windows::Win32::Foundation::HWND,
     png: u32,
     opened: bool,
 }
 
+#[cfg(windows)]
 impl SystemClipboard {
     pub fn new() -> Result<SystemClipboard, String> {
         use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
@@ -124,6 +149,7 @@ impl SystemClipboard {
     }
 }
 
+#[cfg(windows)]
 impl Drop for SystemClipboard {
     fn drop(&mut self) {
         self.close();
@@ -133,6 +159,7 @@ impl Drop for SystemClipboard {
     }
 }
 
+#[cfg(windows)]
 impl ClipApi for SystemClipboard {
     fn open(&mut self) -> Result<(), String> {
         use windows::Win32::System::DataExchange::OpenClipboard;
@@ -198,6 +225,7 @@ impl ClipApi for SystemClipboard {
 }
 
 /// Writes UTF-16 text (`CF_UNICODETEXT`) to the Windows clipboard from a worker thread.
+#[cfg(windows)]
 pub fn write_text(text: &str) -> Result<(), String> {
     use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};

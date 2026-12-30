@@ -16,7 +16,11 @@ pub const KEEP: usize = 20;
 const PREFIX: &str = "hypersnip:snip/";
 
 pub fn dir() -> PathBuf {
-    std::env::temp_dir().join("HyperSnip").join("snips")
+    #[cfg(windows)]
+    let base = std::env::temp_dir().join("HyperSnip");
+    #[cfg(target_os = "linux")]
+    let base = crate::linux::cache();
+    base.join("snips")
 }
 
 /// Keeps a copy of a snip's file bytes in `dir` ([`dir`]) under the file name `name`: its id and its path.

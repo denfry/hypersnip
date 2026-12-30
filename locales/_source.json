@@ -682,5 +682,59 @@
   "key": "Off: a pinned picture has a thin white line around it, so it stands out on a background of its own colour",
   "tr": "Off: a pinned picture has a thin white line around it, so it stands out on a background of its own colour",
   "en": "Off: a pinned picture has a thin white line around it, so it stands out on a background of its own colour"
+ },
+ {
+  "id": "3693794d",
+  "key": "Play a short sound after copying a snip or saving a GIF",
+  "tr": "Play a short sound after copying a snip or saving a GIF",
+  "en": "Play a short sound after copying a snip or saving a GIF"
+ },
+ {
+  "id": "8d241dd1",
+  "key": "Desktop notifications have no Save button. You will still see a notice if a snip fails.",
+  "tr": "Desktop notifications have no Save button. You will still see a notice if a snip fails.",
+  "en": "Desktop notifications have no Save button. You will still see a notice if a snip fails."
+ },
+ {
+  "id": "a6932862",
+  "key": "Desktop notification",
+  "tr": "Desktop notification",
+  "en": "Desktop notification"
+ },
+ {
+  "id": "05f305c9",
+  "key": "Use a keyboard shortcut to take a snip. HyperSnip stays open in the background while the shortcut is set.",
+  "tr": "Use a keyboard shortcut to take a snip. HyperSnip stays open in the background while the shortcut is set.",
+  "en": "Use a keyboard shortcut to take a snip. HyperSnip stays open in the background while the shortcut is set."
+ },
+ {
+  "id": "7f596cb4",
+  "key": "If Print Screen is already in use, choose a different key or release it in your desktop keyboard settings.",
+  "tr": "If Print Screen is already in use, choose a different key or release it in your desktop keyboard settings.",
+  "en": "If Print Screen is already in use, choose a different key or release it in your desktop keyboard settings."
+ },
+ {
+  "id": "3e19da5b",
+  "key": "Start at sign-in",
+  "tr": "Start at sign-in",
+  "en": "Start at sign-in"
+ },
+ {
+  "id": "39458845",
+  "key": "No OCR languages found. Install Tesseract and a language pack to recognize text.",
+  "tr": "No OCR languages found. Install Tesseract and a language pack to recognize text.",
+  "en": "No OCR languages found. Install Tesseract and a language pack to recognize text."
+ },
+ {
+  "id": "45b26d8e",
+  "key": "GNOME asks for permission the first time you take a snip. This window closes before you select a region.",
+  "tr": "GNOME asks for permission the first time you take a snip. This window closes before you select a region.",
+  "en": "GNOME asks for permission the first time you take a snip. This window closes before you select a region."
+ },
+ {
+  "id": "4a4eec33",
+  "key": "Take a snip",
+  "tr": "Take a snip",
+  "en": "Take a snip"
  }
 ]

@@ -7,6 +7,7 @@
 
 /// What one look at the engine found.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(target_os = "linux", expect(dead_code, reason = "Only the Windows glass engine changes state"))]
 pub enum Poll {
     /// Not attached, or attached under another generation: stop looking.
     Stop,

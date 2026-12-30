@@ -157,7 +157,10 @@ pub fn parse_settings(text: &str) -> Result<RfLook, String> {
 pub fn config_dir() -> Option<PathBuf> {
     config_dir_from(
         std::env::var_os("RUSTYFILES_CONFIG_DIR"),
+        #[cfg(windows)]
         std::env::var_os("APPDATA"),
+        #[cfg(target_os = "linux")]
+        crate::linux::config_base(),
     )
 }
 
@@ -275,7 +278,7 @@ mod tests {
         );
         assert_eq!(
             config_dir_from(Some("".into()), Some(r"C:\Roaming".into())),
-            Some(PathBuf::from(r"C:\Roaming\rustyfiles"))
+            Some(PathBuf::from(r"C:\Roaming").join("rustyfiles"))
         );
         assert_eq!(config_dir_from(None, None), None);
     }

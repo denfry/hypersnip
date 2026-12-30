@@ -2,7 +2,7 @@
 //! (`3 Tr`) using the word bounding boxes reported by `Windows.Media.Ocr`. Zero extra dependencies.
 //!
 //! Text is encoded with standard Type1 Helvetica + `WinAnsiEncoding` (covers ASCII and Western European diacritics).
-//! Non-Latin characters that cannot be represented in WinAnsi are replaced with `?` in the hidden layer.
+//! On Linux the text Tesseract read is kept alongside any glyphs WinAnsi cannot represent (issue 6357).
 
 use std::fmt::Write as _;
 
@@ -68,8 +68,17 @@ pub fn build_searchable_pdf(frame: &Frame, words: &[OcrWordBox]) -> Result<Vec<u
             let pdf_x = word.x;
             // PDF origin is bottom-left; OCR origin is top-left.
             let pdf_y = (h - word.y - word.height * 0.85).max(0.0);
-            let esc = escape_win_ansi(word.text.trim());
+            let text = word.text.trim();
+            let esc = escape_win_ansi(text);
+            // Keep the search and copy text separate from the invisible font's limited alphabet (issue 6357).
+            let unicode = cfg!(target_os = "linux") && !text.is_ascii();
+            if unicode {
+                content.push_str("/Span << /ActualText <FEFF");
+                for unit in text.encode_utf16() { let _ = write!(content, "{unit:04X}"); }
+                content.push_str("> >> BDC\n");
+            }
             let _ = writeln!(content, "/F1 {font_size:.2} Tf 1 0 0 1 {pdf_x:.2} {pdf_y:.2} Tm ({esc}) Tj");
+            if unicode { content.push_str("EMC\n"); }
         }
         content.push_str("ET\n");
     }
@@ -151,6 +160,17 @@ mod tests {
         assert!(text.contains("(Hello) Tj"), "missing word Hello");
         assert!(text.contains("(\\(OCR\\)) Tj"), "missing escaped parens");
         assert!(text.trim_end().ends_with("%%EOF"), "missing EOF marker");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn searchable_text_keeps_cyrillic_and_surrogate_pairs() {
+        let frame = Frame::filled(100, 40, [255; 4]);
+        let word = OcrWordBox { text: "Да📷".into(), x: 5., y: 1., width: 40., height: 16. };
+        let bytes = build_searchable_pdf(&frame, &[word]).unwrap();
+        let data = String::from_utf8_lossy(&bytes);
+        assert!(data.contains("/Span << /ActualText <FEFF04140430D83DDCF7> >> BDC"));
+        assert!(data.contains("Tj\nEMC\nET\n"));
     }
 
     #[test]

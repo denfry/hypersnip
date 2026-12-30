@@ -6,7 +6,9 @@
 use std::time::Duration;
 
 use gpui_kit::*;
+#[cfg(windows)]
 use windows::Win32::Foundation::HWND;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
 
 use crate::glass::{Glass, Poll};
@@ -59,6 +61,10 @@ pub fn veil_alpha(surface: u8) -> f32 {
 }
 
 /// Keeps the window out of screen capture (and so out of the glass' own picture, and out of a GIF recording).
+#[cfg(target_os = "linux")]
+pub(super) fn keep_out_of_capture(_: isize) -> bool { false }
+
+#[cfg(windows)]
 pub(super) fn keep_out_of_capture(hwnd: isize) -> bool {
     // SAFETY: a window of this process
     match unsafe { SetWindowDisplayAffinity(HWND(hwnd as *mut _), WDA_EXCLUDEFROMCAPTURE) } {

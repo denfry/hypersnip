@@ -133,6 +133,7 @@ struct Session {
     _keys: Option<KeyGrab>,
     /// The window in front that held the pointer, a game: it lets go of it only when it is not in front, and until then no area can be
     /// picked (Discord 2026-12-28). An overlay took the front from it; it gets it back when the overlay goes.
+    #[cfg(windows)]
     held_by: Option<isize>,
 }
 
@@ -158,6 +159,10 @@ pub(crate) fn hwnd_of(window: &Window) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        #[cfg(target_os = "linux")]
+        Ok(RawWindowHandle::Xcb(h)) => h.window.get() as isize,
+        #[cfg(target_os = "linux")]
+        Ok(RawWindowHandle::Xlib(h)) => h.window as isize,
         _ => 0,
     }
 }
@@ -267,6 +272,8 @@ pub fn revisit(id: u64, cx: &mut App) {
 
 fn start_with(revisit: Option<u64>, cx: &mut App) {
     crate::settings::reload(cx);
+    #[cfg(target_os = "linux")]
+    crate::linux::remember_screens(cx);
     let had_session = close_session(cx).is_some();
     if busy_for_start(cx) {
         log::info!("snip: one is already going on");
@@ -294,7 +301,11 @@ fn start_with(revisit: Option<u64>, cx: &mut App) {
     cx.spawn(async move |cx| {
         // (a picture that never comes must not hold every later snip back: after the ceiling the wait is given up, and the thread, if
         // it ever answers, finds nobody)
-        let timer = cx.background_executor().timer(Duration::from_millis(plan::CAPTURE_MAX_MS));
+        let timeout = plan::CAPTURE_MAX_MS;
+        // Allow time to answer the desktop's permission dialog (issue 6357).
+        #[cfg(target_os = "linux")]
+        let timeout = if crate::linux::wayland() { 190_000 } else { timeout };
+        let timer = cx.background_executor().timer(Duration::from_millis(timeout));
         let res = match futures::future::select(rx, timer).await {
             futures::future::Either::Left((r, _)) => Some(r),
             futures::future::Either::Right(_) => None,
@@ -302,7 +313,7 @@ fn start_with(revisit: Option<u64>, cx: &mut App) {
         cx.update(|cx| {
             CAPTURING.store(false, Ordering::Relaxed);
             match res {
-                Some(Ok(Ok((captured, chosen)))) => begin(captured, chosen, cx),
+                Some(Ok(Ok((captured, chosen)))) => begin(captured, chosen, true, cx),
                 Some(Ok(Err(Gone::No(e)))) => fail(&format!("the screen could not be captured: {e}"), &[], cx),
                 Some(Ok(Err(Gone::Kept(e)))) => tell_gone(&e, cx),
                 Some(Err(_)) => fail("the capture thread ended without a picture", &[], cx),
@@ -324,7 +335,7 @@ enum Gone {
 /// Lays the kept snip `id` into the capture of the monitor under the pointer, in the middle (made smaller only when it is larger
 /// than the monitor), and gives the rectangle it covers. The window list is dropped: the windows under the picture are not there to
 /// snap to. Runs on the capture thread.
-fn lay_kept(mut c: Captured, id: u64) -> Result<(Captured, Option<Rect>), Gone> {
+fn lay_kept(c: Captured, id: u64) -> Result<(Captured, Option<Rect>), Gone> {
     let path = crate::snip::kept::find(id).ok_or_else(|| Gone::Kept(format!("snip {id} is no longer kept")))?;
     let picture = image::ImageReader::open(&path)
         .and_then(|r| r.with_guessed_format())
@@ -332,6 +343,54 @@ fn lay_kept(mut c: Captured, id: u64) -> Result<(Captured, Option<Rect>), Gone> 
         .decode()
         .map_err(|e| Gone::Kept(format!("{}: {e}", path.display())))?
         .into_rgba8();
+    lay_picture(c, picture)
+}
+
+// A Wayland desktop can let the user pick a window without giving out its list of windows (issue 6357).
+#[cfg(target_os = "linux")]
+fn choose_window(cx: &mut App) {
+    use crate::snip::frame::{Frame, Shot};
+    let Some(state) = cx.try_global::<Session>().map(|s| s.state.clone()) else { return };
+    let st = state.read(cx);
+    if st.annot.is_some() { return; }
+    let monitors = st.model.monitors().to_vec();
+    let on = plan::toolbar_monitor(crate::snip::place::cursor(), &monitors);
+    if st.gif {
+        if let Some(m) = monitors.get(on) { recording::window(m.rect, cx); }
+        return;
+    }
+    work_begin();
+    close_session(cx);
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_millis(180)).await;
+        let got = crate::blocking::run("hypersnip-window", move || -> Result<_, Gone> {
+            let start = Instant::now();
+            let (area, mut grab) = crate::snip::capture::Grabber::window(&AtomicBool::new(false), false).map_err(Gone::No)?;
+            let mut pixels = grab.take().map_err(Gone::No)?;
+            drop(grab);
+            for pixel in pixels.as_chunks_mut::<4>().0 { pixel.swap(0, 2); }
+            let picture = image::RgbaImage::from_raw(area.width() as u32, area.height() as u32, pixels)
+                .ok_or_else(|| Gone::No("invalid window size".into()))?;
+            // No other window should show through a transparent corner, or when the selection is enlarged.
+            let parts = monitors.iter().map(|m| {
+                let r = m.rect;
+                (r, Frame::filled(r.width() as u32, r.height() as u32, [38, 38, 38, 255]))
+            }).collect();
+            let shot = Shot { parts, lights: Vec::new() };
+            lay_picture(Captured { monitors, shot, windows: Vec::new(), took: start.elapsed() }, picture)
+        }).await;
+        cx.update(|cx| {
+            WORKING.fetch_sub(1, Ordering::Relaxed);
+            match got {
+                Some(Ok((captured, chosen))) => begin(captured, chosen, false, cx),
+                Some(Err(Gone::No(e))) => fail(&e, &[], cx),
+                _ => fail("could not capture the selected window", &[], cx),
+            }
+        });
+    }).detach();
+}
+
+fn lay_picture(mut c: Captured, picture: image::RgbaImage) -> Result<(Captured, Option<Rect>), Gone> {
     let on = plan::toolbar_monitor(crate::snip::place::cursor(), &c.monitors);
     let Some((rect, frame)) = c.shot.parts.get_mut(on) else { return Err(Gone::No("no monitor to show the snip on".into())) };
     // (the kept snip is laid into the picture only: the light values would bring the screen under it back)
@@ -425,6 +484,13 @@ fn display_of(m: &Monitor, infos: &[MonitorInfo], cx: &App) -> Option<DisplayId>
         .map(|d| d.id())
 }
 
+fn inline_tools() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::linux::native_wayland() && !crate::linux::layer_shell();
+    #[cfg(windows)]
+    false
+}
+
 /// A pop-up of the toolkit made hidden: it is shown by `snip::place` once it has its place, so it does not flash in the wrong one.
 fn hidden_popup(x: f32, y: f32, w: f32, h: f32, display: Option<DisplayId>, background: WindowBackgroundAppearance) -> WindowOptions {
     WindowOptions {
@@ -433,6 +499,9 @@ fn hidden_popup(x: f32, y: f32, w: f32, h: f32, display: Option<DisplayId>, back
         titlebar: None,
         focus: false,
         show: false,
+        #[cfg(target_os = "linux")]
+        kind: crate::linux::popup(x, y, background == WindowBackgroundAppearance::Opaque),
+        #[cfg(windows)]
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,
@@ -444,7 +513,7 @@ fn hidden_popup(x: f32, y: f32, w: f32, h: f32, display: Option<DisplayId>, back
 
 /// The overlay over the captured screen. `chosen`: a region chosen already (a kept snip opened again): it opens with the drawing
 /// tools, and the mode toolbar is not made.
-fn begin(captured: Captured, chosen: Option<Rect>, cx: &mut App) {
+fn begin(captured: Captured, chosen: Option<Rect>, tools: bool, cx: &mut App) {
     let Captured { mut shot, monitors, windows, took } = captured;
     log::info!("snip: {} monitor(s) captured in {} ms, {} window(s) listed", monitors.len(), took.as_millis(), windows.len());
     let mut sources = Vec::with_capacity(shot.parts.len());
@@ -461,6 +530,7 @@ fn begin(captured: Captured, chosen: Option<Rect>, cx: &mut App) {
     }
     let infos = crate::win::monitors::list();
     // (read before our own windows are there)
+    #[cfg(windows)]
     let held_by = Some(crate::snip::place::foreground()).filter(|&w| w != 0 && !crate::snip::place::is_ours(w) && crate::snip::place::pointer_is_held());
     let pointer = crate::snip::place::cursor();
     let on = plan::toolbar_monitor(pointer, &monitors);
@@ -477,7 +547,12 @@ fn begin(captured: Captured, chosen: Option<Rect>, cx: &mut App) {
         let (x, y, w, h) = crate::win::monitors::logical_bounds(m.rect, m.scale);
         let opts = hidden_popup(x, y, w, h, display_of(m, &infos, cx), WindowBackgroundAppearance::Opaque);
         let (st, image) = (state.clone(), sources[i].image.clone());
-        match cx.open_window_sync(opts, move |_, cx| cx.new(|cx| OverlayView::new(i, st, image, cx))) {
+        match cx.open_window_sync(opts, move |window, cx| {
+            if inline_tools() {
+                window.toggle_fullscreen();
+            }
+            cx.new(|cx| OverlayView::new(i, st, image, cx))
+        }) {
             Ok(h) => {
                 if let Ok(hwnd) = h.update(cx, |_, window, _| hwnd_of(window)) {
                     placed.push((hwnd, m.rect));
@@ -495,7 +570,7 @@ fn begin(captured: Captured, chosen: Option<Rect>, cx: &mut App) {
 
     let bar = plan::toolbar_rect(&monitors[on], plan::toolbar_width(toolbar::labels_width(cx)));
     let (bx, by, bw, bh) = crate::win::monitors::logical_bounds(bar, monitors[on].scale);
-    let toolbar_hwnd_and_handle = if chosen.is_some() {
+    let toolbar_hwnd_and_handle = if chosen.is_some() || inline_tools() {
         None
     } else {
         let opts = hidden_popup(bx, by, bw, bh, display_of(&monitors[on], &infos, cx), WindowBackgroundAppearance::Transparent);
@@ -590,7 +665,7 @@ fn begin(captured: Captured, chosen: Option<Rect>, cx: &mut App) {
             }
         }
     });
-    cx.set_global(Session { state, overlays, toolbar, annot_bar: None, _tasks: vec![keys], _keys: grab, held_by });
+    cx.set_global(Session { state, overlays, toolbar, annot_bar: None, _tasks: vec![keys], _keys: grab, #[cfg(windows)] held_by });
     #[cfg(debug_assertions)]
     crate::testhook::run(cx);
 
@@ -598,6 +673,7 @@ fn begin(captured: Captured, chosen: Option<Rect>, cx: &mut App) {
     let bar_handle = toolbar;
     cx.spawn(async move |cx| {
         let mut shown = 0usize;
+        #[cfg(windows)]
         let first = placed.first().map(|&(hwnd, _)| hwnd);
         for (hwnd, rect) in placed {
             if let Err(e) = crate::snip::place::prepare(hwnd) {
@@ -607,7 +683,7 @@ fn begin(captured: Captured, chosen: Option<Rect>, cx: &mut App) {
             if crate::snip::place::place(hwnd, rect) {
                 shown += 1;
             } else {
-                log::warn!("snip: Windows refused to place an overlay");
+                log::warn!("snip: could not place an overlay");
             }
         }
         if shown == 0 {
@@ -619,6 +695,7 @@ fn begin(captured: Captured, chosen: Option<Rect>, cx: &mut App) {
             return;
         }
         // (before the toolbar, which then stands above it)
+        #[cfg(windows)]
         if let (Some(_), Some(hwnd)) = (held_by, first) {
             crate::snip::place::take_front(hwnd);
         }
@@ -633,7 +710,7 @@ fn begin(captured: Captured, chosen: Option<Rect>, cx: &mut App) {
             });
         }
         if let Some(region) = chosen {
-            cx.update(|cx| select_with(region, true, cx));
+            cx.update(|cx| select_with(region, tools, cx));
         }
     })
     .detach();
@@ -659,6 +736,18 @@ pub(crate) fn test_step(step: crate::testhook::Step, cx: &mut App) {
             s.model.pointer_moved((x, y));
             cx.notify();
         }),
+        #[cfg(target_os = "linux")]
+        Step::Window => {
+            if state.read(cx).model.has_windows() {
+                let area = state.update(cx, |s, _| {
+                    s.model.set_mode(crate::snip::model::Mode::Window);
+                    s.model.highlight()
+                });
+                if let Some(region) = area { select(region, cx); }
+            } else {
+                choose_window(cx);
+            }
+        }
         Step::Tab => toggle_snap(cx),
         Step::Full => {
             full_screen(cx);
@@ -763,8 +852,9 @@ fn select_with(region: Rect, tools: bool, cx: &mut App) {
     let (x, y, w, h) = crate::win::monitors::logical_bounds(bar_rect, m.scale);
     let opts = hidden_popup(x, y, w, h, display_of(&m, &infos, cx), WindowBackgroundAppearance::Transparent);
     let st = state.clone();
-    match cx.open_window_sync(opts, move |window, cx| cx.new(|cx| AnnotBarView::new(st, window, cx))) {
-        Ok(handle) => {
+    let bar = (!inline_tools()).then(|| cx.open_window_sync(opts, move |window, cx| cx.new(|cx| AnnotBarView::new(st, window, cx))));
+    match bar {
+        Some(Ok(handle)) => {
             let hwnd = handle.update(cx, |_, window, _| hwnd_of(window)).unwrap_or(0);
             cx.update_global::<Session, _>(|s, _| s.annot_bar = Some(handle));
             cx.spawn(async move |cx| {
@@ -776,7 +866,8 @@ fn select_with(region: Rect, tools: bool, cx: &mut App) {
             })
             .detach();
         }
-        Err(e) => log::warn!("snip: the annotation bar could not be made: {e:#}"),
+        Some(Err(e)) => log::warn!("snip: the annotation bar could not be made: {e:#}"),
+        None => {}
     }
     // the keys: from here the hook takes the annotation keys (it fails open if this thread stops beating). A scripted test run
     // (debug builds, `HYPERSNIP_TEST`) drives the session itself and must not take the keys of whoever is at the keyboard meanwhile.
@@ -1082,6 +1173,7 @@ fn close_session(cx: &mut App) -> Option<Session> {
     }
     let s = cx.remove_global::<Session>();
     // (only while the front is still ours: a program that came up meanwhile keeps it)
+    #[cfg(windows)]
     if let Some(game) = s.held_by.filter(|_| crate::snip::place::is_ours(crate::snip::place::foreground())) {
         crate::snip::place::take_front(game);
     }
@@ -1248,6 +1340,7 @@ fn after_snip(made: finish::Made, on: usize, monitors: Vec<Monitor>, cx: &mut Ap
     }
     match after {
         // (a snip that went well is offered to rustyfiles' HyperIsland first; the island not there or not taking it, the notice)
+        #[cfg(windows)]
         AfterSnip::Notice if plan::went_well(&made.outcome) => {
             let (tx, rx) = futures::channel::oneshot::channel();
             let spawned = std::thread::Builder::new().name("hypersnip-island-offer".into()).spawn(move || {
@@ -1306,11 +1399,11 @@ fn after_snip(made: finish::Made, on: usize, monitors: Vec<Monitor>, cx: &mut Ap
                     WORKING.fetch_sub(1, Ordering::Relaxed);
                     match res {
                         Ok((Ok(()), _)) => {
-                            log::info!("snip: told by a Windows notification");
+                            log::info!("snip: told by a desktop notification");
                             ended(cx)
                         }
                         Ok((Err(e), made)) => {
-                            log::warn!("snip: no Windows notification ({e}); the notice instead");
+                            log::warn!("snip: no desktop notification ({e}), showing the notice");
                             open_notice(made, on, &monitors, cx)
                         }
                         Err(_) => ended(cx),
@@ -1324,6 +1417,7 @@ fn after_snip(made: finish::Made, on: usize, monitors: Vec<Monitor>, cx: &mut Ap
 
 /// The island's notice for a snip that went well: the notice's two lines, and a click that opens the snip again (a copy kept for it,
 /// as the Windows notification's). Blocking (the copy is written).
+#[cfg(windows)]
 fn island_notice(made: &finish::Made) -> crate::win::island::Notice {
     let o = &made.outcome;
     let kept = made.keep();
@@ -1463,6 +1557,8 @@ fn open_ocr(frame: std::sync::Arc<crate::snip::frame::Frame>, cx: &mut App) {
     }
     let base = TitleBar::window_options();
     let options = WindowOptions {
+        #[cfg(target_os = "linux")]
+        app_id: Some("io.github.gelenmedya.HyperSnip".into()),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(ocr_view::WIDTH), px(ocr_view::HEIGHT)), cx))),
         window_min_size: Some(size(px(360.0), px(260.0))),
         titlebar: base.titlebar.map(|t| TitlebarOptions { title: Some(crate::text::ocr_title().into()), ..t }),

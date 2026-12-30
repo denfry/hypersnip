@@ -162,6 +162,12 @@ impl<W: Write> Writer<W> {
     }
 }
 
+pub enum Source {
+    Region(crate::rect::Rect),
+    #[cfg(target_os = "linux")]
+    Window,
+}
+
 /// What the recording and the window that shows it share.
 #[derive(Default)]
 pub struct Progress {
@@ -181,15 +187,25 @@ pub struct Recorded {
     pub skipped: u32,
 }
 
-/// Records `region` (device px of the virtual screen) for `seconds` or until `progress.stop`, into `out`. Blocking: run it on a thread
+#[cfg(target_os = "linux")]
+use super::capture::Grabber;
+
+/// Records the chosen region or window for `seconds` or until `progress.stop`, into `out`. Blocking: run it on a thread
 /// of its own.
-#[cfg(windows)]
-pub fn record(region: crate::rect::Rect, seconds: u32, progress: Arc<Progress>, out: std::fs::File) -> Result<Recorded, String> {
+pub fn record(source: Source, seconds: u32, progress: Arc<Progress>, out: std::fs::File) -> Result<Recorded, String> {
     use std::sync::mpsc;
 
+    #[cfg(target_os = "linux")]
+    let (region, mut grab) = match source {
+        Source::Region(r) => (r, Grabber::new(r, &progress.stop)?),
+        Source::Window => Grabber::window(&progress.stop, true)?,
+    };
+    #[cfg(windows)]
+    let Source::Region(region) = source;
+    #[cfg(windows)]
+    let mut grab = Grabber::new(region)?;
     let (rw, rh) = (region.width().max(1) as u32, region.height().max(1) as u32);
     let (ow, oh) = out_size(rw, rh, MAX_SIDE);
-    let mut grab = Grabber::new(region)?;
     enum Msg {
         Frame(Vec<u8>, Duration),
         End(Duration),

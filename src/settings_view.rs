@@ -8,6 +8,8 @@
 use std::time::Duration;
 
 use gpui_kit::component::TitleBar;
+#[cfg(target_os = "linux")]
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -18,7 +20,9 @@ use crate::hotkey::{self, Hotkey};
 use crate::look::{self, Look};
 use crate::settings::{self, AfterSnip, Format, Settings};
 use crate::text;
-use crate::win::{autostart, hotkey_host};
+use crate::win::autostart;
+#[cfg(windows)]
+use crate::win::hotkey_host;
 
 pub const WIDTH: f32 = 540.0;
 pub const HEIGHT: f32 = 720.0;
@@ -48,6 +52,8 @@ pub fn open(cx: &mut App) {
     }
     let base = TitleBar::window_options();
     let options = WindowOptions {
+        #[cfg(target_os = "linux")]
+        app_id: Some("io.github.gelenmedya.HyperSnip".into()),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx))),
         window_min_size: Some(size(px(WIDTH), px(HEIGHT))),
         titlebar: base.titlebar.map(|t| TitlebarOptions { title: Some(text::settings_title().into()), ..t }),
@@ -85,7 +91,7 @@ impl SettingsView {
         look::apply(&look, &look::current_rf(cx), window, cx);
         let hwnd = crate::shot::hwnd_of(window);
         let current = cx.global::<Settings>().clone();
-        let folder = cx.new(|cx| InputState::new(window, cx).placeholder(r"Pictures\Screenshots"));
+        let folder = cx.new(|cx| InputState::new(window, cx).placeholder(if cfg!(target_os = "linux") { "Pictures/Screenshots" } else { r"Pictures\Screenshots" }));
         folder.update(cx, |s, cx| s.set_value(current.save_dir.clone(), window, cx));
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(&folder, window, |this, input, ev: &InputEvent, _, cx| {
@@ -248,9 +254,11 @@ impl SettingsView {
     fn start_capturing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.capturing = true;
         self.focus.focus(window, cx);
+        #[cfg(windows)]
         hotkey_host::clear_polled_keys();
         cx.notify();
         // GPUI on Windows does not emit KeyDownEvent for PrintScreen, ScrollLock, or Pause, so poll them while capturing.
+        #[cfg(windows)]
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(30)).await;
@@ -410,7 +418,7 @@ impl Render for SettingsView {
                     crate::hotkey_changed(cx);
                 })))
             })
-            .when(print_screen && !capturing, |d| {
+            .when(cfg!(windows) && print_screen && !capturing, |d| {
                 d.child(chip("hotkey-winsetting", text::windows_setting(), false, &look).on_click(cx.listener(|_, _, _, cx| {
                     cx.open_url("ms-settings:easeofaccess-keyboard");
                 })))
@@ -443,8 +451,6 @@ impl Render for SettingsView {
             .child(
                 v_flex()
                     // (the rows scroll when the window is kept small or every row is shown: a hotkey, JPEG)
-                    .id("rows")
-                    .overflow_y_scroll()
                     .flex_1()
                     .min_h_0()
                     .p(px(16.))
@@ -528,7 +534,13 @@ impl Render for SettingsView {
                             }),
                         ))
                     })
-                    .child(row(text::snip_after(), Some(text::snip_after_hint()), &look, delays)),
+                    .child(row(text::snip_after(), Some(text::snip_after_hint()), &look, delays))
+                    .map(|rows| {
+                        #[cfg(target_os = "linux")]
+                        return rows.overflow_y_scrollbar();
+                        #[cfg(windows)]
+                        rows.id("rows").overflow_y_scroll()
+                    }),
             )
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 // a click elsewhere ends the wait for a shortcut

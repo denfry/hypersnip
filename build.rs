@@ -4,7 +4,9 @@
 //! code, as rustyfiles' rf-app does. Files starting with "_" are not locales.
 
 fn main() {
-    resources();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        resources();
+    }
     locales();
 }
 

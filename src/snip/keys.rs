@@ -34,12 +34,18 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+#[cfg(windows)]
 use std::thread::JoinHandle;
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+#[cfg(windows)]
 use windows::Win32::System::SystemInformation::GetTickCount64;
+#[cfg(windows)]
 use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT};
+#[cfg(windows)]
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VK_CAPITAL, VK_CONTROL, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
@@ -63,7 +69,7 @@ impl Key {
 
     fn vk(self) -> u32 {
         match self {
-            Key::Escape => u32::from(VK_ESCAPE.0),
+            Key::Escape => 0x1B,
             Key::Tab => 0x09,
             Key::Full => 0x46,
         }
@@ -126,8 +132,10 @@ impl KeyState {
     }
 }
 
+#[cfg(windows)]
 type States = [KeyState; 3];
 
+#[cfg(windows)]
 static STATE: Mutex<Option<States>> = Mutex::new(None);
 /// One bit per key (by [`Key::index`]) pressed since the last [`take_pressed`].
 static PRESSED: AtomicU32 = AtomicU32::new(0);
@@ -145,6 +153,7 @@ pub fn take_pressed() -> Vec<Key> {
 }
 
 /// What a hook call does, from the message and the key's data, over `states`. Split from the system call so that a test can feed it.
+#[cfg(windows)]
 fn handle(states: &mut States, msg: u32, vk: u32, flags: u32, plain_mods: bool) -> (Option<Key>, Verdict) {
     let Some(key) = Key::of_vk(vk) else { return (None, PASS) };
     let down = match msg {
@@ -156,6 +165,7 @@ fn handle(states: &mut States, msg: u32, vk: u32, flags: u32, plain_mods: bool) 
     (Some(key), states[key.index()].on_key(down, plain))
 }
 
+#[cfg(windows)]
 fn mod_down(vk: u16) -> bool {
     let state = unsafe { GetAsyncKeyState(i32::from(vk)) };
     state < 0
@@ -166,6 +176,7 @@ fn mod_down(vk: u16) -> bool {
 ///
 /// # Safety
 /// `lp` is zero or points at a `KBDLLHOOKSTRUCT` (what a low-level keyboard hook is given).
+#[cfg(windows)]
 unsafe fn taken(code: i32, wp: WPARAM, lp: LPARAM, plain_mods: impl FnOnce() -> bool) -> bool {
     if code < 0 || lp.0 == 0 {
         return false;
@@ -298,13 +309,22 @@ fn live_mode() -> u8 {
     if mode == 0 {
         return 0;
     }
-    let age = unsafe { GetTickCount64() }.saturating_sub(BEAT.load(Ordering::Acquire));
+    let age = ticks().saturating_sub(BEAT.load(Ordering::Acquire));
     if age > BEAT_MAX_MS { 0 } else { mode }
 }
 
 /// The interface thread says it is alive. The session's timer calls this every few milliseconds.
+#[cfg(windows)]
+fn ticks() -> u64 { unsafe { GetTickCount64() } }
+
+#[cfg(target_os = "linux")]
+fn ticks() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + BEAT_MAX_MS + 1
+}
+
 pub fn beat() {
-    BEAT.store(unsafe { GetTickCount64() }, Ordering::Release);
+    BEAT.store(ticks(), Ordering::Release);
 }
 
 /// The keys the session took since the last call, oldest first.
@@ -312,10 +332,15 @@ pub fn take_events() -> Vec<KeyInput> {
     ANNOT.lock().unwrap_or_else(|p| p.into_inner()).as_mut().map(|k| k.events.drain(..).collect()).unwrap_or_default()
 }
 
+#[cfg(target_os = "linux")]
+fn key_down_now(_: u32) -> bool { false }
+
+#[cfg(windows)]
 fn key_down_now(vk: u32) -> bool {
     mod_down(vk as u16)
 }
 
+#[cfg(windows)]
 fn mods_now(flags: u32) -> Mods {
     let (rmenu, lctrl) = (mod_down(VK_RMENU.0), mod_down(VK_LCONTROL.0));
     let altgr = rmenu && lctrl;
@@ -329,6 +354,7 @@ fn mods_now(flags: u32) -> Mods {
 }
 
 /// The characters a key press makes in the layout of the program in front, without disturbing the layout's dead-key state.
+#[cfg(windows)]
 fn typed_text(vk: u32, scan: u32, m: Mods) -> String {
     let mut state = [0u8; 256];
     if m.shift {
@@ -359,6 +385,7 @@ fn typed_text(vk: u32, scan: u32, m: Mods) -> String {
 ///
 /// # Safety
 /// `lp` points at a `KBDLLHOOKSTRUCT`.
+#[cfg(windows)]
 unsafe fn annot_taken(mode: u8, wp: WPARAM, lp: LPARAM) -> bool {
     // SAFETY: by the contract above
     let kb = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
@@ -378,6 +405,7 @@ unsafe fn annot_taken(mode: u8, wp: WPARAM, lp: LPARAM) -> bool {
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code >= 0 && lp.0 != 0 {
         let mode = live_mode();
@@ -397,11 +425,19 @@ unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
 }
 
 /// The hook's thread. Dropping it takes the hook off.
+#[cfg(target_os = "linux")]
+#[path = "../linux/keys.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{KeyGrab, install};
+
+#[cfg(windows)]
 pub struct KeyGrab {
     thread_id: u32,
     thread: Option<JoinHandle<()>>,
 }
 
+#[cfg(windows)]
 impl KeyGrab {
     /// INSTALLS A SYSTEM-WIDE KEYBOARD HOOK for the three keys. `None` when it could not be installed (the snip then looks at the
     /// keyboard's state for Escape, which also reaches the program underneath, and has no Tab or F) or when one is already running.
@@ -480,6 +516,7 @@ fn end_annotate() {
     *ANNOT.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
+#[cfg(windows)]
 impl Drop for KeyGrab {
     fn drop(&mut self) {
         // the keys stop being taken first, then the thread ends
@@ -534,10 +571,12 @@ mod tests {
         assert_eq!(s.on_key(false, true), PASS);
     }
 
+    #[cfg(windows)]
     fn fresh() -> States {
         [KeyState::new(false); 3]
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_hook_decides_only_for_its_three_keys_and_only_for_key_messages() {
         let mut s = fresh();
@@ -559,6 +598,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn each_key_has_a_state_of_its_own() {
         let mut s = fresh();
@@ -568,6 +608,7 @@ mod tests {
         assert!(!handle(&mut s, WM_KEYDOWN, Key::Tab.vk(), 0, true).1.press);
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_hook_decision_takes_through_the_shared_state_and_lets_everything_pass_without_a_grab() {
         // Drives the decision with a KBDLLHOOKSTRUCT of our own. No hook is installed, no key is sent and nothing is passed on to the
@@ -684,9 +725,9 @@ mod tests {
         static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
         let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
         MODE.store(1, Ordering::SeqCst);
-        BEAT.store(unsafe { GetTickCount64() }, Ordering::SeqCst);
+        BEAT.store(ticks(), Ordering::SeqCst);
         assert_eq!(live_mode(), 1);
-        BEAT.store(unsafe { GetTickCount64() }.saturating_sub(BEAT_MAX_MS + 500), Ordering::SeqCst);
+        BEAT.store(ticks().saturating_sub(BEAT_MAX_MS + 500), Ordering::SeqCst);
         assert_eq!(live_mode(), 0, "a silent interface thread: every key goes through again");
         beat();
         assert_eq!(live_mode(), 1);

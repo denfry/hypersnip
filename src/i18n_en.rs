@@ -124,4 +124,14 @@ pub const EN: &[(&str, &str)] = &[
     ("{n} s", "{n} s"),
     ("No line around a pinned picture", "No line around a pinned picture"),
     ("Off: a pinned picture has a thin white line around it, so it stands out on a background of its own colour", "Off: a pinned picture has a thin white line around it, so it stands out on a background of its own colour"),
+    // Linux
+    ("Play a short sound after copying a snip or saving a GIF", "Play a short sound after copying a snip or saving a GIF"),
+    ("Desktop notifications have no Save button. You will still see a notice if a snip fails.", "Desktop notifications have no Save button. You will still see a notice if a snip fails."),
+    ("Desktop notification", "Desktop notification"),
+    ("Use a keyboard shortcut to take a snip. HyperSnip stays open in the background while the shortcut is set.", "Use a keyboard shortcut to take a snip. HyperSnip stays open in the background while the shortcut is set."),
+    ("If Print Screen is already in use, choose a different key or release it in your desktop keyboard settings.", "If Print Screen is already in use, choose a different key or release it in your desktop keyboard settings."),
+    ("Start at sign-in", "Start at sign-in"),
+    ("No OCR languages found. Install Tesseract and a language pack to recognize text.", "No OCR languages found. Install Tesseract and a language pack to recognize text."),
+    ("GNOME asks for permission the first time you take a snip. This window closes before you select a region.", "GNOME asks for permission the first time you take a snip. This window closes before you select a region."),
+    ("Take a snip", "Take a snip"),
 ];

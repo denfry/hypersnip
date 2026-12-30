@@ -59,8 +59,10 @@ fn to_srgb(v: f32) -> u8 {
 }
 
 /// The sRGB byte of every half float for one white level: a screen has millions of pixels, a half float only 65536 values.
+#[cfg(any(windows, test))]
 pub struct Table(Vec<u8>);
 
+#[cfg(any(windows, test))]
 impl Table {
     pub fn new(white: f32) -> Table {
         Table((0..=u16::MAX).map(|b| to_srgb(from_half(b) / white)).collect())
@@ -69,12 +71,14 @@ impl Table {
 
 impl Linear {
     /// The picture as B G R A, opaque; what is brighter than white is white.
+    #[cfg(any(windows, test))]
     pub fn to_bgra(&self, table: &Table) -> Vec<u8> {
         let at = |v: u16| table.0[usize::from(v)];
         self.rgba.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, _]| [at(b), at(g), at(r), 255]).collect()
     }
 
     /// Whether any pixel is brighter than white.
+    #[cfg(any(windows, test))]
     pub fn has_highlights(&self) -> bool {
         self.rgba.as_chunks::<4>().0.iter().any(|p| max(self.light(p)) > HIGHLIGHT)
     }

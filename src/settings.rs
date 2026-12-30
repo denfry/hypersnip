@@ -243,7 +243,11 @@ impl Settings {
 
 /// HyperSnip's settings folder.
 pub fn config_dir() -> Option<PathBuf> {
-    config_dir_from(std::env::var_os("HYPERSNIP_CONFIG_DIR"), std::env::var_os("APPDATA"))
+    #[cfg(target_os = "linux")]
+    let base = crate::linux::profile();
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA");
+    config_dir_from(std::env::var_os("HYPERSNIP_CONFIG_DIR"), base)
 }
 
 fn config_dir_from(override_dir: Option<std::ffi::OsString>, appdata: Option<std::ffi::OsString>) -> Option<PathBuf> {
@@ -366,7 +370,7 @@ mod tests {
     #[test]
     fn the_test_folder_wins_over_appdata() {
         assert_eq!(config_dir_from(Some(r"D:\cfg".into()), Some(r"C:\Roaming".into())), Some(PathBuf::from(r"D:\cfg")));
-        assert_eq!(config_dir_from(Some("".into()), Some(r"C:\Roaming".into())), Some(PathBuf::from(r"C:\Roaming\hypersnip")));
+        assert_eq!(config_dir_from(Some("".into()), Some(r"C:\Roaming".into())), Some(PathBuf::from(r"C:\Roaming").join("hypersnip")));
         assert_eq!(config_dir_from(None, None), None);
     }
 
